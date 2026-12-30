@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nyan Cat</title>
+    <style>
+        *,
+        ::before,
+        ::after {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #0f4d8f;
+            height: 100vh;
+            overflow: hidden;
+            touch-action: none;
+        }
+
+        #canvas {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        #cat {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100px;
+            image-rendering: pixelated;
+            pointer-events: none;
+            user-select: none;
+            will-change: transform;
+        }
+    </style>
+</head>
+
+<body>
+    <canvas id="canvas" aria-hidden="true"></canvas>
+    <img id="cat" src="./assets/OriginalNyan.webp" alt="Nyan Cat qui suit le curseur" />
+
+    <script>
+        // ---------- Réglages ----------
+        const CONFIG = {
+            followSpeed: 1.8,      // vitesse à laquelle le chat rattrape le curseur
+            turnSpeed: 8,          // vitesse de rotation et de demi-tour
+            maxTilt: Math.PI / 3,  // inclinaison maximale (60°)
+            starSize: 4,           // taille d'un « pixel » d'étoile
+            starDensity: 35 / (1920 * 1080), // étoiles par px² d'écran
+            minStars: 15,
+        };
+
+        const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+        const random = (min, max) => min + Math.random() * (max - min);
+
+        // Lissage indépendant du nombre d'images par seconde
+        const smooth = (from, to, speed, dt) =>
+            from + (to - from) * (1 - Math.exp(-speed * dt));
+
+        // ---------- Canvas ----------
+        const canvas = document.getElementById("canvas");
+        const ctx = canvas.getContext("2d");
+        let W = 0;
+        let H = 0;
+
+        // ---------- Étoiles ----------
+        // Chaque image de l'animation : liste de cases [x, y] sur une grille 7 × 7
+        const STAR_FRAMES = [
+            [[3, 3]],
+            [[2, 3], [3, 2], [4, 3], [3, 4]],
+            [[1, 3], [2, 3], [4, 3], [5, 3], [3, 1], [3, 2], [3, 4], [3, 5]],
+            [[0, 3], [1, 3], [5, 3], [6, 3], [3, 3], [3, 0], [3, 1], [3, 5], [3, 6]],
+            [[0, 3], [6, 3], [3, 0], [3, 6]],
+            [[0, 3], [1, 1], [6, 3], [5, 1], [3, 0], [1, 5], [3, 6], [5, 5]],
+            [], // étoile éteinte
+        ];
+        const STAR_SPAN = CONFIG.starSize * 7;
+        const stars = [];
+
+        const createStar = () => ({
+            x: random(-STAR_SPAN, W),
+            y: random(-STAR_SPAN, H),
+            frame: Math.floor(random(0, STAR_FRAMES.length)),
+            time: 0,
+            frameTime: random(0.3, 0.8), // secondes par image
+            speed: random(30, 120),      // px par seconde
+        });
+
+        function updateStars(dt) {
+            const calm = reducedMotion.matches ? 0.2 : 1;
+            const boost = 1 + Math.min(cat.speed / 400, 2); // plus le chat file, plus ça défile
+            const dirX = Math.cos(cat.tilt) * cat.flip;
+            const dirY = Math.sin(cat.tilt);
+
+            for (const star of stars) {
+                const step = star.speed * boost * calm * dt;
+                star.x -= dirX * step;
+                star.y -= dirY * step;
+
+                // Sortie complète de l'écran avant de réapparaître de l'autre côté
+                if (star.x < -STAR_SPAN) { star.x = W; star.y = random(-STAR_SPAN, H); }
+                else if (star.x > W) { star.x = -STAR_SPAN; star.y = random(-STAR_SPAN, H); }
+                if (star.y < -STAR_SPAN) { star.y = H; star.x = random(-STAR_SPAN, W); }
+                else if (star.y > H) { star.y = -STAR_SPAN; star.x = random(-STAR_SPAN, W); }
+
+                star.time += dt;
+                if (star.time > star.frameTime) {
+                    star.time = 0;
+                    star.frame = (star.frame + 1) % STAR_FRAMES.length;
+                }
+            }
+        }
+
+        function drawStars() {
+            const s = CONFIG.starSize;
+            ctx.fillStyle = "#fff";
+            for (const star of stars) {
+                const x = Math.round(star.x);
+                const y = Math.round(star.y);
+                for (const [cx, cy] of STAR_FRAMES[star.frame]) {
+                    ctx.fillRect(x + cx * s, y + cy * s, s, s);
+                }
+            }
+        }
+
+        // ---------- Chat ----------
+        const cat = {
+            el: document.getElementById("cat"),
+            x: innerWidth / 2,  // position du centre du chat
+            y: innerHeight / 2,
+            facing: 1,          // 1 = droite, -1 = gauche
+            flip: 1,            // version animée de facing
+            tilt: 0,
+            speed: 0,           // px par seconde
+        };
+        const pointer = { x: innerWidth / 2 + 50, y: innerHeight / 2 };
+
+        function updateCat(dt, time) {
+            const halfWidth = cat.el.offsetWidth / 2;
+            const dx = pointer.x - cat.x;
+            const dy = pointer.y - cat.y;
+
+            // Petite zone neutre pour éviter les demi-tours en rafale
+            if (Math.abs(dx) > halfWidth * 0.3) cat.facing = Math.sign(dx);
+
+            // C'est le museau qui vise le curseur, pas le centre
+            const oldX = cat.x;
+            const oldY = cat.y;
+            cat.x = smooth(cat.x, pointer.x - cat.facing * halfWidth, CONFIG.followSpeed, dt);
+            cat.y = smooth(cat.y, pointer.y, CONFIG.followSpeed, dt);
+            cat.speed = Math.hypot(cat.x - oldX, cat.y - oldY) / dt;
+
+            // atan2 évite la division par zéro ; le minimum stabilise l'angle de près
+            const wanted = Math.atan2(dy, Math.max(Math.abs(dx), halfWidth));
+            const tilt = Math.max(-CONFIG.maxTilt, Math.min(CONFIG.maxTilt, wanted));
+            cat.tilt = smooth(cat.tilt, tilt, CONFIG.turnSpeed, dt);
+            cat.flip = smooth(cat.flip, cat.facing, CONFIG.turnSpeed, dt);
+
+            const bob = reducedMotion.matches ? 0 : Math.sin(time * 3) * 4;
+            cat.el.style.transform =
+                `translate3d(${cat.x}px, ${cat.y + bob}px, 0) translate(-50%, -50%) ` +
+                `scaleX(${cat.flip}) rotate(${cat.tilt}rad)`;
+        }
+
+        // ---------- Événements ----------
+        function resize() {
+            const dpr = window.devicePixelRatio || 1;
+            W = innerWidth;
+            H = innerHeight;
+            canvas.width = Math.round(W * dpr);
+            canvas.height = Math.round(H * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // net sur écran Retina
+
+            const count = Math.max(CONFIG.minStars, Math.round(W * H * CONFIG.starDensity));
+            while (stars.length < count) stars.push(createStar());
+            stars.length = count;
+        }
+
+        function movePointer(e) {
+            pointer.x = e.clientX;
+            pointer.y = e.clientY;
+        }
+
+        addEventListener("resize", resize);
+        addEventListener("pointermove", movePointer); // souris, doigt et stylet
+        addEventListener("pointerdown", movePointer);
+
+        // ---------- Boucle unique ----------
+        let last = performance.now();
+        function loop(now) {
+            // dt borné : pas de saut géant au retour sur l'onglet
+            const dt = Math.min(Math.max((now - last) / 1000, 0.001), 0.05);
+            last = now;
+
+            updateCat(dt, now / 1000);
+            updateStars(dt);
+
+            ctx.clearRect(0, 0, W, H);
+            drawStars();
+
+            requestAnimationFrame(loop);
+        }
+
+        resize();
+        requestAnimationFrame(loop);
+    </script>
+</body>
+
+</html>
